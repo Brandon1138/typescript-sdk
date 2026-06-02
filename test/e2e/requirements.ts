@@ -1577,6 +1577,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the HTTP hosting layer and stateless mode; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'hosting:stateless:list-changed-in-post-stream': {
+        source: 'https://github.com/modelcontextprotocol/typescript-sdk/issues/2232',
+        behavior:
+            'In stateless Streamable HTTP, notifications/tools/list_changed emitted by a registered handle inside a tools/call handler is delivered on the POST-initiated SSE stream before that stream closes.',
+        transports: ['streamableHttp'],
+        note: 'Regression for #2232 against the Streamable HTTP POST response-stream behavior in https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#streamable-http. This exercises the HTTP hosting layer and stateless mode with raw Request/Response assertions; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
+    },
     'transport:streamable-http:stateless-restrictions': {
         source: 'sdk',
         behavior:

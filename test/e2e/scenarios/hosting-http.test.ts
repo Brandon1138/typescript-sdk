@@ -353,6 +353,69 @@ verifies('hosting:http:json-response-mode', async (_args: TestArgs) => {
     }
 });
 
+verifies('hosting:stateless:list-changed-in-post-stream', async (_args: TestArgs) => {
+    let handlerCompleted = false;
+
+    const server = new McpServer({ name: 's', version: '0' });
+    const toolHandle = server.registerTool('request-enabled-probe', { inputSchema: z.object({}) }, () => ({
+        content: [{ type: 'text', text: 'request-enabled-probe' }]
+    }));
+    toolHandle.disable();
+    server.registerTool('enable-request-probe', { inputSchema: z.object({}) }, () => {
+        toolHandle.enable();
+        handlerCompleted = true;
+        return { content: [{ type: 'text', text: 'enabled' }] };
+    });
+
+    const tx = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(tx);
+
+    try {
+        const res = await tx.handleRequest(
+            new Request('http://in-process/mcp', {
+                method: 'POST',
+                headers: {
+                    'mcp-protocol-version': LATEST_PROTOCOL_VERSION,
+                    'content-type': 'application/json',
+                    accept: 'application/json, text/event-stream'
+                },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'tools/call',
+                    params: { name: 'enable-request-probe', arguments: {} }
+                })
+            })
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toMatch(/text\/event-stream/);
+
+        const messages = await readAllSseMessages(res.body!);
+
+        expect(handlerCompleted).toBe(true);
+        expect(messages).toHaveLength(2);
+        expect(messages).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    jsonrpc: '2.0',
+                    method: 'notifications/tools/list_changed'
+                }),
+                expect.objectContaining({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    result: expect.objectContaining({
+                        content: [{ type: 'text', text: 'enabled' }]
+                    })
+                })
+            ])
+        );
+    } finally {
+        await server.close();
+        await tx.close();
+    }
+});
+
 verifies('hosting:http:method-405', async (_args: TestArgs) => {
     // Direct transport so the 405 comes from the SDK, not a hosting helper's method check.
     const tx = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
