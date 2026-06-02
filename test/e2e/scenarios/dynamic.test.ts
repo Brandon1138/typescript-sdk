@@ -16,6 +16,7 @@ import {
     ListPromptsRequestSchema,
     ListResourcesRequestSchema,
     ListToolsRequestSchema,
+    LoggingMessageNotificationSchema,
     PromptListChangedNotificationSchema,
     ResourceListChangedNotificationSchema,
     SubscribeRequestSchema,
@@ -236,6 +237,87 @@ verifies('mcpserver:handle:enable-disable', async ({ transport }: TestArgs) => {
     const restored = await client.callTool({ name: 'toggle-probe', arguments: {} });
     expect(restored.isError).toBeFalsy();
     expect(restored.content).toEqual([{ type: 'text', text: 'toggle-probe' }]);
+});
+
+verifies('mcpserver:handle:list-changed-in-request', async ({ transport }: TestArgs) => {
+    let detachedListChangeRan = false;
+    let handlingServer: McpServer | undefined;
+    let resolveHandlerEntered!: () => void;
+    let releaseHandler!: () => void;
+    const handlerEntered = new Promise<void>(resolve => {
+        resolveHandlerEntered = resolve;
+    });
+    const handlerCanFinish = new Promise<void>(resolve => {
+        releaseHandler = resolve;
+    });
+    const makeServer = () => {
+        const server = new McpServer({ name: 's', version: '0' }, { capabilities: { logging: {} } });
+        const toolHandle = server.registerTool('request-enabled-probe', { inputSchema: z.object({}) }, () => ({
+            content: [{ type: 'text', text: 'request-enabled-probe' }]
+        }));
+        const resourceHandle = server.registerResource('request-resource-probe', 'test://request-resource-probe', {}, () => ({
+            contents: []
+        }));
+        const promptHandle = server.registerPrompt('request-prompt-probe', { description: 'before' }, () => ({
+            messages: []
+        }));
+
+        toolHandle.disable();
+        server.registerTool('enable-request-probe', { inputSchema: z.object({}) }, async (_args, extra) => {
+            await extra.sendNotification({ method: 'notifications/message', params: { level: 'info', data: 'related' } });
+            await server.server.sendLoggingMessage({ level: 'info', data: 'unrelated' });
+            handlingServer = server;
+            resolveHandlerEntered();
+            await handlerCanFinish;
+            toolHandle.enable();
+            resourceHandle.disable();
+            promptHandle.update({ description: 'after' });
+            setTimeout(() => {
+                detachedListChangeRan = true;
+                toolHandle.disable();
+            }, 0);
+            return { content: [{ type: 'text', text: 'enabled' }] };
+        });
+        return server;
+    };
+
+    const listChanged = { tools: 0, resources: 0, prompts: 0 };
+    const client = newClient();
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+        listChanged.tools++;
+    });
+    client.setNotificationHandler(ResourceListChangedNotificationSchema, () => {
+        listChanged.resources++;
+    });
+    client.setNotificationHandler(PromptListChangedNotificationSchema, () => {
+        listChanged.prompts++;
+    });
+    const loggingMessages: unknown[] = [];
+    client.setNotificationHandler(LoggingMessageNotificationSchema, notification => {
+        loggingMessages.push(notification.params.data);
+    });
+
+    await using _ = await wire(transport, makeServer, client);
+
+    const beforeEnable = { ...listChanged };
+    const resultPromise = client.callTool({ name: 'enable-request-probe', arguments: {} });
+    await handlerEntered;
+    expect(handlingServer).toBeDefined();
+    await handlingServer!.server.sendToolListChanged();
+    releaseHandler();
+    const result = await resultPromise;
+
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toEqual([{ type: 'text', text: 'enabled' }]);
+    await waitUntil(
+        () =>
+            listChanged.tools > beforeEnable.tools &&
+            listChanged.resources > beforeEnable.resources &&
+            listChanged.prompts > beforeEnable.prompts
+    );
+    expect(loggingMessages).toEqual(['related']);
+    await waitUntil(() => detachedListChangeRan);
+    expect(listChanged.tools).toBe(beforeEnable.tools + 1);
 });
 
 verifies('mcpserver:list-changed:debounce', async ({ transport }: TestArgs) => {

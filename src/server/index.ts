@@ -100,6 +100,73 @@ export type ServerOptions = ProtocolOptions & {
     jsonSchemaValidator?: jsonSchemaValidator;
 };
 
+type AsyncContextStorage<T> = {
+    getStore(): T | undefined;
+    run<R>(store: T, callback: () => R): R;
+};
+
+type AsyncContextStorageConstructor = new <T>() => AsyncContextStorage<T>;
+
+type RequestNotificationContext = {
+    server: object;
+    options: NotificationOptions;
+    active: boolean;
+};
+
+let requestNotificationContextStorage: AsyncContextStorage<RequestNotificationContext> | undefined;
+let requestNotificationContextStoragePromise: Promise<AsyncContextStorage<RequestNotificationContext> | undefined> | undefined;
+
+async function getRequestNotificationContextStorage(): Promise<AsyncContextStorage<RequestNotificationContext> | undefined> {
+    if (requestNotificationContextStorage) {
+        return requestNotificationContextStorage;
+    }
+
+    requestNotificationContextStoragePromise ??= createRequestNotificationContextStorage();
+    requestNotificationContextStorage = await requestNotificationContextStoragePromise;
+    return requestNotificationContextStorage;
+}
+
+async function createRequestNotificationContextStorage(): Promise<AsyncContextStorage<RequestNotificationContext> | undefined> {
+    const GlobalAsyncLocalStorage = (globalThis as typeof globalThis & { AsyncLocalStorage?: AsyncContextStorageConstructor })
+        .AsyncLocalStorage;
+    if (GlobalAsyncLocalStorage) {
+        return new GlobalAsyncLocalStorage<RequestNotificationContext>();
+    }
+
+    try {
+        // Load lazily so non-Node Web Standards runtimes can import the server entrypoint.
+        const { AsyncLocalStorage } = (await import('node:async_hooks')) as {
+            AsyncLocalStorage: AsyncContextStorageConstructor;
+        };
+        return new AsyncLocalStorage<RequestNotificationContext>();
+    } catch {
+        return undefined;
+    }
+}
+
+function runWithActiveRequestNotificationContext<T>(context: RequestNotificationContext, handler: () => T | Promise<T>): T | Promise<T> {
+    try {
+        const result = handler();
+        if (isPromiseLike(result)) {
+            return Promise.resolve(result).finally(() => {
+                context.active = false;
+            });
+        }
+
+        context.active = false;
+        return result;
+    } catch (error) {
+        context.active = false;
+        throw error;
+    }
+}
+
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+    return (
+        (typeof value === 'object' || typeof value === 'function') && value !== null && 'then' in value && typeof value.then === 'function'
+    );
+}
+
 /**
  * An MCP server on top of a pluggable transport.
  *
@@ -259,7 +326,7 @@ export class Server<
 
                 const { params } = validatedRequest.data;
 
-                const result = await Promise.resolve(handler(request, extra));
+                const result = await this._runWithRequestNotificationContext(extra, () => handler(request, extra));
 
                 // When task creation is requested, validate and return CreateTaskResult
                 if (params.task) {
@@ -291,6 +358,38 @@ export class Server<
 
         // Other handlers use default behavior
         return super.setRequestHandler(requestSchema, handler);
+    }
+
+    private async _runWithRequestNotificationContext<T>(
+        extra: RequestHandlerExtra<ServerRequest | RequestT, ServerNotification | NotificationT>,
+        handler: () => T | Promise<T>
+    ): Promise<T> {
+        const storage = await getRequestNotificationContextStorage();
+        if (!storage) {
+            return await handler();
+        }
+
+        const options: NotificationOptions = { relatedRequestId: extra.requestId };
+        if (extra.taskId) {
+            options.relatedTask = { taskId: extra.taskId };
+        }
+
+        const context: RequestNotificationContext = {
+            server: this,
+            options,
+            active: true
+        };
+
+        return await storage.run(context, () => runWithActiveRequestNotificationContext(context, handler));
+    }
+
+    private _requestNotificationOptions(): NotificationOptions | undefined {
+        const context = requestNotificationContextStorage?.getStore();
+        if (!context?.active || context.server !== this) {
+            return undefined;
+        }
+
+        return context.options;
     }
 
     protected assertCapabilityForMethod(method: RequestT['method']): void {
@@ -654,16 +753,19 @@ export class Server<
     }
 
     async sendResourceListChanged() {
-        return this.notification({
-            method: 'notifications/resources/list_changed'
-        });
+        return this.notification(
+            {
+                method: 'notifications/resources/list_changed'
+            },
+            this._requestNotificationOptions()
+        );
     }
 
     async sendToolListChanged() {
-        return this.notification({ method: 'notifications/tools/list_changed' });
+        return this.notification({ method: 'notifications/tools/list_changed' }, this._requestNotificationOptions());
     }
 
     async sendPromptListChanged() {
-        return this.notification({ method: 'notifications/prompts/list_changed' });
+        return this.notification({ method: 'notifications/prompts/list_changed' }, this._requestNotificationOptions());
     }
 }

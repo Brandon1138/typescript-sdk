@@ -1093,6 +1093,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
             'handle.disable() removes the item from list results and calling/reading it errors; handle.enable() restores it; each transition emits list_changed.',
         note: 'Under stateless hosting each request is served by a new server instance, so state set up earlier in the session cannot be observed.'
     },
+    'mcpserver:handle:list-changed-in-request': {
+        transports: ['streamableHttpStateless'],
+        source: 'https://github.com/modelcontextprotocol/typescript-sdk/issues/2232',
+        behavior:
+            'List-changed notifications emitted inside a tools/call handler are delivered on the same stateless Streamable HTTP POST stream.',
+        note: 'Stateless hosting has no standalone server-to-client stream, so request-scoped notifications must be associated with the in-flight request.'
+    },
     'mcpserver:list-changed:debounce': {
         transports: STATEFUL_TRANSPORTS,
         source: 'sdk',
